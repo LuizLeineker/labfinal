@@ -1,0 +1,190 @@
+#include <Adafruit_LiquidCrystal.h>
+#include <Wire.h>
+#include <EEPROM.h>
+
+// LCS, SENSOR, PINOS...
+Adafruit_LiquidCrystal lcd(0x20);
+
+#define LM35_PIN A0
+#define BTN_ENTER 2
+
+// EEPROM
+#define ADDR_TEMP_MIN 0
+#define ADDR_TEMP_MAX 4
+
+// TEMP, INDICE, MIN E MAX
+float temperaturas[5];
+int indice = 0;
+
+float mediaTemp = 0;
+float tempMin;
+float tempMax;
+
+// Botão + Troca de Tela
+bool mostrarExtremos = false;
+bool ultimoEstado = HIGH;
+unsigned long ultimoClique = 0;
+
+
+void setup() {
+
+  lcd.begin(16, 2);
+  lcd.setBacklight(HIGH);
+
+  pinMode(BTN_ENTER, INPUT_PULLUP);
+
+  // EEPROM
+  EEPROM.get(ADDR_TEMP_MIN, tempMin);
+  EEPROM.get(ADDR_TEMP_MAX, tempMax);
+
+  // Min e Max na primeira Execution
+  if (isnan(tempMin) || tempMin < -50 || tempMin > 150) {
+      tempMin = 999;
+  }
+
+  if (isnan(tempMax) || tempMax < -50 || tempMax > 150) {
+      tempMax = -999;
+  }
+
+  // media para evitar ruido
+  for(int i=0;i<5;i++){
+      temperaturas[i]=0;
+  }
+
+  Serial.begin(9600);
+
+  lcd.clear();
+}
+
+void loop() {
+
+  verificarBotao();
+
+  float temperatura = scantemp();
+
+  atualizarMedia(temperatura);
+
+  atualizarExtremos();
+
+  atualizarLCD();
+
+  delay(300);
+}
+
+// Precisa ajustar de acordo com o sensor
+// em lab usamos o LM no tinkercad usamos o tmp36
+float scantemp() {
+
+  int leitura = analogRead(LM35_PIN);
+  float tensao = leitura * (5.0 / 1023.0);
+  float temperatura = (tensao - 0.5) * 100.0;
+  // float temperatura = tensao * 100.0;
+
+  return temperatura;
+}
+
+
+void atualizarMedia(float novaTemp){
+
+  temperaturas[indice] = novaTemp;
+
+  indice++;
+
+  if(indice >= 5){
+      indice = 0;
+  }	
+  float soma = 0;
+
+  for(int i=0;i<5;i++){
+      soma += temperaturas[i];
+  }
+
+  mediaTemp = soma / 5.0;
+}
+
+// temp extrema + eeprom
+void atualizarExtremos(){
+
+  bool mudou = false;
+
+  if(mediaTemp > tempMax){
+
+      tempMax = mediaTemp;
+
+      EEPROM.put(ADDR_TEMP_MAX, tempMax);
+
+      mudou = true;
+  }
+
+  if(mediaTemp < tempMin){
+
+      tempMin = mediaTemp;
+
+      EEPROM.put(ADDR_TEMP_MIN, tempMin);
+
+      mudou = true;
+  }
+
+  if(mudou){
+
+      Serial.print("Novo recorde -> ");
+
+      Serial.print("MIN: ");
+      Serial.print(tempMin);
+
+      Serial.print(" MAX: ");
+      Serial.println(tempMax);
+  }
+}
+
+// botão presionado troca o layout no lcd
+void verificarBotao(){
+
+  bool estado = digitalRead(BTN_ENTER);
+
+  if(
+      ultimoEstado == HIGH &&
+      estado == LOW &&
+      millis() - ultimoClique > 250
+  ){
+
+      mostrarExtremos = !mostrarExtremos;
+
+      ultimoClique = millis();
+  }
+
+  ultimoEstado = estado;
+}
+
+
+// painel lcd
+void atualizarLCD(){
+
+  lcd.clear();
+
+  if(!mostrarExtremos){
+
+      lcd.setCursor(0,0);
+      lcd.print("Temp:");
+
+      lcd.print(mediaTemp,1);
+
+      lcd.print((char)223);
+      lcd.print("C");
+
+      lcd.setCursor(0,1);
+      lcd.print("Monitorando");
+
+  }else{
+
+      lcd.setCursor(0,0);
+
+      lcd.print("MAX:");
+      lcd.print(tempMax,1);
+
+      lcd.setCursor(0,1);
+
+      lcd.print("MIN:");
+      lcd.print(tempMin,1);
+  }
+}
