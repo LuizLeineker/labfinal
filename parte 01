@@ -7,6 +7,9 @@ Adafruit_LiquidCrystal lcd(0x20);
 
 #define LM35_PIN A0
 #define BTN_ENTER 2
+#define LED_R 9
+#define LED_G 10
+#define LED_B 11
 
 // EEPROM
 #define ADDR_TEMP_MIN 0
@@ -33,6 +36,9 @@ void setup() {
 
   pinMode(BTN_ENTER, INPUT_PULLUP);
 
+  pinMode(LED_R, OUTPUT);
+  pinMode(LED_G, OUTPUT);
+  pinMode(LED_B, OUTPUT);
   // EEPROM
   EEPROM.get(ADDR_TEMP_MIN, tempMin);
   EEPROM.get(ADDR_TEMP_MAX, tempMax);
@@ -65,7 +71,7 @@ void loop() {
   atualizarMedia(temperatura);
 
   atualizarExtremos();
-
+  atualizarLED();	
   atualizarLCD();
 
   delay(300);
@@ -187,4 +193,39 @@ void atualizarLCD(){
       lcd.print("MIN:");
       lcd.print(tempMin,1);
   }
+}
+// leds
+void apagarLED(){
+
+  digitalWrite(LED_R, LOW);
+  digitalWrite(LED_G, LOW);
+  digitalWrite(LED_B, LOW);
+
+}
+
+void atualizarLED(){
+
+  apagarLED();
+
+  // FRIO
+  if(mediaTemp < 20){
+    digitalWrite(LED_B, HIGH);
+  }
+
+  // NORMAL
+  else if(mediaTemp < 30){
+    digitalWrite(LED_G, HIGH);
+  }
+
+  // ALERTA
+  else if(mediaTemp < 35){
+    digitalWrite(LED_R, HIGH);
+    digitalWrite(LED_G, HIGH);
+  }
+
+  // ACIMA DA TEMP
+  else{
+    digitalWrite(LED_R, HIGH);
+  }
+
 }
