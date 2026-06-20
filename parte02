@@ -1,0 +1,369 @@
+
+#include <Adafruit_LiquidCrystal.h>
+#include <Wire.h>
+#include <EEPROM.h>
+
+Adafruit_LiquidCrystal lcd(0x20);
+
+// SENSOR
+#define LM35_PIN A0
+
+// BOTÕES
+#define BTN_ENTER 2
+#define BTN_UP 4
+#define BTN_DOWN 5
+
+// LED
+#define LED_R 9
+#define LED_G 10
+#define LED_B 11
+
+// EEPROM
+#define ADDR_TEMP_MIN 0
+#define ADDR_TEMP_MAX 4
+
+// TEMPERATURA
+float temperaturas[5];
+int indice = 0;
+
+float mediaTemp = 0;
+float tempMin;
+float tempMax;
+
+float limiteMin = 20;
+float limiteMax = 35;
+
+enum Estado {
+  EXIBICAO,
+  SET_MAX,
+  SET_MIN
+};
+
+Estado estadoAtual = EXIBICAO;
+
+// BOTAO
+volatile bool flagEnter = false;
+volatile bool flagUp = false;
+volatile bool flagDown = false;
+
+unsigned long ultimoBlink = 0;
+bool mostrarValor = true;
+
+unsigned long ultimoBotao = 0;
+
+void setup(){
+
+  lcd.begin(16,2);
+  lcd.setBacklight(HIGH);
+
+  pinMode(BTN_ENTER,INPUT_PULLUP);
+  pinMode(BTN_UP,INPUT_PULLUP);
+  pinMode(BTN_DOWN,INPUT_PULLUP);
+
+  pinMode(LED_R,OUTPUT);
+  pinMode(LED_G,OUTPUT);
+  pinMode(LED_B,OUTPUT);
+
+  EEPROM.get(ADDR_TEMP_MIN,tempMin);
+  EEPROM.get(ADDR_TEMP_MAX,tempMax);
+
+  if(tempMin<-50||tempMin>150)
+      tempMin=999;
+
+  if(tempMax<-50||tempMax>150)
+      tempMax=-999;
+
+  for(int i=0;i<5;i++)
+      temperaturas[i]=0;
+
+  Serial.begin(9600);
+
+}
+
+void loop(){
+
+  lerBotoes();
+
+  float temperatura=scantemp();
+
+  atualizarMedia(temperatura);
+
+  atualizarExtremos();
+
+  processarFSM();
+
+  atualizarLED();
+
+  atualizarLCD();
+
+  delay(100);
+
+}
+
+float scantemp(){
+
+	int leitura=analogRead(LM35_PIN);
+
+	float tensao=
+	leitura*(5.0/1023.0);
+
+	return (tensao-0.5)*100.0;
+
+}
+
+void atualizarMedia(float nova){
+
+  temperaturas[indice]=nova;
+
+  indice++;
+
+  if(indice>=5)
+      indice=0;
+
+  float soma=0;
+
+  for(int i=0;i<5;i++)
+      soma+=temperaturas[i];
+      mediaTemp=soma/5;
+}
+
+void atualizarExtremos(){
+
+  if(mediaTemp>tempMax){
+
+    tempMax=mediaTemp;
+
+    EEPROM.put(ADDR_TEMP_MAX,tempMax);
+
+  }
+
+  if(mediaTemp<tempMin){
+
+    tempMin=mediaTemp;
+
+    EEPROM.put(ADDR_TEMP_MIN,tempMin);
+
+  }
+
+}
+
+void lerBotoes(){
+
+  if(millis()-ultimoBotao<200)return;
+
+  if(digitalRead(BTN_ENTER)==LOW){
+    flagEnter=true;
+    ultimoBotao=millis();
+
+  }
+
+  if(digitalRead(BTN_UP)==LOW){
+    flagUp=true;
+    ultimoBotao=millis();
+  }
+
+  if(digitalRead(BTN_DOWN)==LOW){
+    flagDown=true;
+    ultimoBotao=millis();
+  }
+
+}
+
+
+void processarFSM(){
+
+  if(flagEnter){
+
+    flagEnter=false;
+
+    switch(estadoAtual){
+
+      case EXIBICAO:
+
+      estadoAtual=SET_MAX;
+
+      break;
+
+      case SET_MAX:
+
+      // Corrige caso MAX fique menor
+      if(limiteMax<=limiteMin){
+
+      limiteMax=
+      limiteMin+0.5;
+
+      }
+
+      EEPROM.put(
+      ADDR_TEMP_MAX,
+      limiteMax
+  		);
+
+      estadoAtual=SET_MIN;
+
+      break;
+
+      case SET_MIN:
+
+      // Corrige caso MIN fique maior
+      if(limiteMin>=limiteMax){
+
+      limiteMin=
+      limiteMax-0.5;
+
+      }
+
+      EEPROM.put(
+      ADDR_TEMP_MIN,
+      limiteMin
+      );
+
+      estadoAtual=
+      EXIBICAO;
+
+      break;
+
+      }
+
+  }
+
+  if(flagUp){
+
+  	flagUp=false;
+
+    if(
+    estadoAtual==
+    SET_MAX
+    ){
+
+    limiteMax+=0.5;
+
+    }
+
+    if(estadoAtual==SET_MIN &&limiteMin+0.5<limiteMax){
+    limiteMin+=0.5;
+    }
+
+  }
+
+  if(flagDown){
+  	flagDown=false;
+    
+  	if(estadoAtual==SET_MAX &&limiteMax-0.5>limiteMin){
+  		limiteMax-=0.5;
+  	}
+
+  	if(estadoAtual==SET_MIN){
+  		limiteMin-=0.5;
+  	}
+
+  }
+
+}
+
+void atualizarLCD(){
+
+  if(millis()-ultimoBlink>500){
+    mostrarValor=!mostrarValor;
+
+    ultimoBlink=millis();
+
+  }
+
+  lcd.clear();
+
+  switch(estadoAtual){
+
+    case EXIBICAO:
+
+      lcd.setCursor(0,0);
+      lcd.print("Temp:");
+      lcd.print(mediaTemp,1);
+      lcd.print((char)223);
+    
+      lcd.print("C");
+      lcd.setCursor(0,1);
+    
+      lcd.print("MIN:");
+      lcd.print(limiteMin,0);
+      lcd.print(" ");
+    
+      lcd.print("MAX:");
+      lcd.print(limiteMax,0);
+
+  	break;
+
+  	case SET_MAX:
+
+  	lcd.setCursor(0,0);
+
+    lcd.print("AJUSTE MAX");
+
+    lcd.setCursor(0,1);
+
+  if(mostrarValor){
+    lcd.print("MAX: ");
+    lcd.print(limiteMax,1);
+
+  }
+
+  break;
+
+  case SET_MIN:
+
+    lcd.setCursor(0,0);
+
+    lcd.print("AJUSTE MIN");
+
+    lcd.setCursor(0,1);
+
+  	if(mostrarValor){
+
+      lcd.print("MIN: ");
+
+      lcd.print(limiteMin,1);
+
+  	}
+
+  break;
+
+  }
+
+}
+
+
+
+void apagarLED(){
+
+  digitalWrite(LED_R,LOW);
+
+  digitalWrite(LED_G,LOW);
+
+  digitalWrite(LED_B,LOW);
+
+}
+
+void atualizarLED(){
+
+  apagarLED();
+
+  if(mediaTemp<limiteMin){
+    digitalWrite(LED_B,HIGH);
+  }
+
+  else if(mediaTemp<30){
+ 	 digitalWrite(LED_G,HIGH);
+  }
+
+  else if(mediaTemp<limiteMax){
+    digitalWrite(LED_R,HIGH);
+    digitalWrite(LED_G,HIGH);
+
+  }
+ 
+  else{
+    digitalWrite(LED_R,HIGH);
+  }
+
+}
+
