@@ -1,0 +1,308 @@
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <EEPROM.h>
+
+LiquidCrystal_I2C lcd(0x20, 16, 2);
+
+// ===================
+// PINOS
+// ===================
+#define LM35_PIN A0
+
+#define BTN_ENTER 2
+#define BTN_UP 4
+#define BTN_DOWN 5
+
+#define COOLER_PWM 3
+
+#define BUZZER 8
+
+#define LED_R 9
+#define LED_G 10
+#define LED_B 11
+
+// EEPROM
+#define ADDR_TEMP_MIN 0
+#define ADDR_TEMP_MAX 4
+
+// ===================
+// TEMPERATURA
+// ===================
+float temperaturas[5];
+int indice = 0;
+float mediaTemp = 0;
+float tempMin;
+float tempMax;
+
+float limiteMin = 20;
+float limiteMax = 35;
+
+// LOG
+float logTemp[10];
+int indiceLog = 0;
+
+// ===================
+// MALHA DE CONTROLE (PI)
+// ===================
+float setpoint = 28.0;
+float kp = 50;
+float ki = 10;
+float erro = 0;
+float integral = 0;
+int pwmCooler = 0;
+
+// ===================
+enum Estado {
+  EXIBICAO,
+  SET_MAX,
+  SET_MIN
+};
+
+Estado estadoAtual = EXIBICAO;
+
+// ===================
+volatile bool flagEnter = false;
+volatile bool flagUp = false;
+volatile bool flagDown = false;
+
+unsigned long ultimoBlink = 0;
+bool mostrarValor = true;
+unsigned long ultimoBotao = 0;
+
+// ===================
+void setup() {
+  lcd.init();
+  lcd.backlight();
+
+  pinMode(BTN_ENTER, INPUT_PULLUP);
+  pinMode(BTN_UP, INPUT_PULLUP);
+  pinMode(BTN_DOWN, INPUT_PULLUP);
+
+  pinMode(COOLER_PWM, OUTPUT);
+  pinMode(BUZZER, OUTPUT);
+
+  pinMode(LED_R, OUTPUT);
+  pinMode(LED_G, OUTPUT);
+  pinMode(LED_B, OUTPUT);
+
+  analogWrite(COOLER_PWM, 0);
+  noTone(BUZZER);
+
+  EEPROM.get(ADDR_TEMP_MIN, tempMin);
+  EEPROM.get(ADDR_TEMP_MAX, tempMax);
+
+  if (tempMin < -50 || tempMin > 150)
+    tempMin = 999;
+
+  if (tempMax < -50 || tempMax > 150)
+    tempMax = -999;
+
+  for (int i = 0; i < 5; i++)
+    temperaturas[i] = 0;
+
+  for (int i = 0; i < 10; i++)
+    logTemp[i] = 0;
+
+  Serial.begin(9600);
+}
+
+// ===================
+void loop() {
+  processarSerial();
+  lerBotoes();
+
+  float temperatura = scantemp();
+  salvarLog(temperatura);
+  atualizarMedia(temperatura);
+  calcularPWM();
+  atualizarExtremos();
+  processarFSM();
+  atualizarLED();
+  atualizarBuzzer();
+  atualizarLCD();
+
+  // SERIAL PLOTTER
+  Serial.print(mediaTemp);
+  Serial.print(",");
+  Serial.print(setpoint);
+  Serial.print(",");
+  Serial.println(pwmCooler);
+
+  delay(100);
+}
+
+// ===================
+float scantemp() {
+  int leitura = analogRead(LM35_PIN);
+  float tensao = leitura * (5.0 / 1023.0);
+  return (tensao - 0.5) * 100.0;
+}
+
+// ===================
+void salvarLog(float temp) {
+  logTemp[indiceLog] = temp;
+  indiceLog++;
+
+  if (indiceLog >= 10)
+    indiceLog = 0;
+}
+
+// ===================
+void atualizarMedia(float nova) {
+  temperaturas[indice] = nova;
+  indice++;
+
+  if (indice >= 5)
+    indice = 0;
+
+  float soma = 0;
+  for (int i = 0; i < 5; i++) {
+    soma += temperaturas[i];
+  }
+
+  mediaTemp = soma / 5;
+}
+
+// ===================
+void atualizarExtremos() {
+  if (mediaTemp > tempMax) {
+    tempMax = mediaTemp;
+    EEPROM.put(ADDR_TEMP_MAX, tempMax);
+  }
+
+  if (mediaTemp < tempMin) {
+    tempMin = mediaTemp;
+    EEPROM.put(ADDR_TEMP_MIN, tempMin);
+  }
+}
+
+// ===================
+void calcularPWM() {
+  erro = mediaTemp - setpoint;
+
+  if (mediaTemp > setpoint) {
+    integral += (ki * erro) * 0.1;
+  } else {
+    integral = 0;
+  }
+
+  if (integral > 255) integral = 255;
+  if (integral < 0) integral = 0;
+
+  pwmCooler = (kp * erro) + integral;
+
+  if (pwmCooler > 255) pwmCooler = 255;
+  if (pwmCooler < 0) pwmCooler = 0;
+
+  if (mediaTemp > setpoint) {
+    analogWrite(COOLER_PWM, pwmCooler);
+  } else {
+    analogWrite(COOLER_PWM, 0);
+  }
+}
+
+// ===================
+void atualizarBuzzer() {
+  if (mediaTemp >= limiteMax) {
+    tone(BUZZER, 1500);
+  } else {
+    noTone(BUZZER);
+  }
+}
+
+// ===================
+void processarSerial() {
+  if (Serial.available()) {
+    String comando = Serial.readStringUntil('\n');
+    comando.trim();
+
+    if (comando == "STATUS") {
+      Serial.println();
+      Serial.print("TEMP=");       Serial.println(mediaTemp);
+      Serial.print("SETPOINT=");   Serial.println(setpoint);
+      Serial.print("PWM=");        Serial.println(pwmCooler);
+    } 
+    else if (comando.startsWith("SETPOINT ")) {
+      setpoint = comando.substring(9).toFloat();
+    } 
+    else if (comando.startsWith("KP ")) {
+      kp = comando.substring(3).toFloat();
+    } 
+    else if (comando.startsWith("KI ")) {
+      ki = comando.substring(3).toFloat();
+    } 
+    else if (comando == "LOG") { // <-- CORRIGIDO AQUI (removido comando.stream())
+      for (int i = 0; i < 10; i++) {
+        Serial.println(logTemp[i]);
+      }
+    }
+  }
+}
+
+// ===================
+void lerBotoes() {
+  if (millis() - ultimoBotao < 200) return;
+
+  if (digitalRead(BTN_ENTER) == LOW) {
+    flagEnter = true;
+    ultimoBotao = millis();
+  }
+  if (digitalRead(BTN_UP) == LOW) {
+    flagUp = true;
+    ultimoBotao = millis();
+  }
+  if (digitalRead(BTN_DOWN) == LOW) {
+    flagDown = true;
+    ultimoBotao = millis();
+  }
+}
+
+// ===================
+void processarFSM() {
+  if (flagEnter) {
+    flagEnter = false;
+    if (estadoAtual == EXIBICAO) estadoAtual = SET_MAX;
+    else if (estadoAtual == SET_MAX) estadoAtual = SET_MIN;
+    else estadoAtual = EXIBICAO;
+  }
+}
+
+// ===================
+void atualizarLCD() {
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("T:");
+  lcd.print(mediaTemp, 1);
+  lcd.print((char)223);
+  lcd.print("C");
+
+  lcd.setCursor(0, 1);
+  lcd.print("PWM:");
+  lcd.print(pwmCooler);
+}
+
+// ===================
+void apagarLED() {
+  digitalWrite(LED_R, LOW);
+  digitalWrite(LED_G, LOW);
+  digitalWrite(LED_B, LOW);
+}
+
+// ===================
+void atualizarLED() {
+  apagarLED();
+
+  if (mediaTemp < limiteMin) {
+    digitalWrite(LED_B, HIGH);
+  } 
+  else if (mediaTemp < 30) {
+    digitalWrite(LED_G, HIGH);
+  } 
+  else if (mediaTemp < limiteMax) {
+    digitalWrite(LED_R, HIGH);
+    digitalWrite(LED_G, HIGH);
+  } 
+  else {
+    digitalWrite(LED_R, HIGH);
+  }
+}
